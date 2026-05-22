@@ -1,0 +1,252 @@
+---
+title: "The Psychological Threshold: Diamond Pricing Analysis"
+author: "Srimant Mishra"
+date: "`r Sys.Date()`"
+output: 
+  html_document:
+    toc: true
+    theme: flatly
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Guiding Question
+
+**How does the psychological threshold of a 1-carat weight impact diamond pricing? We will use t-tests, randomization tests, and bootstrapping techniques to empirically evaluate this threshold.**
+
+## 1. Aim of the Story
+
+When consumers shop for diamonds, the "1-carat" mark is often seen as a prestigious psychological milestone. But does crossing this seemingly arbitrary boundary actually cause a statistically significant leap in price? Or is the price increase simply a linear function of weight? 
+
+In this analysis, we will:
+- Standardize diamond prices by weight to isolate the pure "1-carat premium."
+- Perform a **Welch's two-sample t-test** to test for differences in mean standardized prices.
+- Employ **Randomization Tests** and **Bootstrapping** (non-parametric methods) to robustly evaluate our hypothesis.
+- Conduct Exploratory Data Analysis (EDA) on confounding factors such as cut, color, and clarity.
+
+## 2. Theoretical Foundations
+
+Before diving into the code, let's establish the mathematical and statistical theory behind our approaches.
+
+### Standardized Pricing
+
+To compare diamonds of different weights on an equal playing field, we must calculate a **Standardized Price**. 
+$$\text{Standardized Price} = \frac{\text{Price}}{\text{Carat} \times 100}$$
+By dividing the price by weight, we remove the proportional cost increase associated with size, allowing us to see if a 1-carat diamond commands a *premium* per unit of weight compared to a 0.99-carat diamond.
+
+### Randomization Test
+
+A Randomization Test (or Permutation Test) is a non-parametric resampling technique. It answers the question: *If there were truly no difference between the two groups, how likely are we to see a difference this extreme just by chance?*
+We pool all observations, randomly shuffle the labels (0.99-carat vs. 1-carat), and calculate the difference in means thousands of times. This builds a null distribution without assuming the data is normally distributed.
+
+### Bootstrapping
+
+Bootstrapping involves resampling with replacement from our original sample to estimate the sampling distribution of a statistic (in our case, the difference in means). It allows us to compute 95% confidence intervals empirically. 
+
+---
+
+## 3. Data Preparation and EDA
+
+**Goal: Load the dataset and isolate the target diamonds (0.9-1.1 carats).**
+
+```{r data_prep}
+#' Load necessary libraries. The tidyverse ecosystem provides tools for 
+#' data manipulation (dplyr) and visualization (ggplot2).
+library(tidyverse)
+
+# Load the built-in diamonds dataset from ggplot2
+data(diamonds)
+set.seed(557) # Ensure reproducibility for sampling
+
+#' Filter diamonds between 0.9 and 1.1 carats to focus on our target range.
+diamonds_between_0.9_and_1.1 <- diamonds %>% 
+  filter(carat >= 0.9, carat <= 1.1)
+
+#' We randomly sample 23 observations from each carat group (0.90, 0.91... 1.10)
+#' and compute the standardized price.
+diamonds_small <- diamonds_between_0.9_and_1.1 %>% 
+  group_by(carat) %>% 
+  sample_n(23) %>%
+  mutate(std_price = price / (100 * carat)) %>%
+  ungroup()
+```
+
+**Goal: Visualizing the price trends before and after the 1-carat threshold.**
+
+```{r eda_plots, fig.width=10, fig.height=5}
+# Calculate summary statistics for plotting
+mean_std_prices <- diamonds_small %>%
+  group_by(carat) %>%
+  summarise(mean_std_price = mean(std_price))
+
+# Plot the standardized price distribution by carat
+ggplot(diamonds_small, aes(x = factor(carat), y = std_price, fill = factor(carat))) +
+  geom_boxplot(color = "darkblue", outlier.colour = "red") +
+  geom_point(data = mean_std_prices, aes(x = factor(carat), y = mean_std_price), 
+             color = "black", shape = 18, size = 3, inherit.aes = FALSE) +
+  labs(title = "Standardized Price Distribution by Carat (Means in Black)",
+       x = "Carat Weight",
+       y = "Standardized Price",
+       fill = "Carat Weight") +
+  theme_classic() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+```
+
+### Interpretation
+Looking at the boxplot, we notice a fascinating jump! From 0.90 to 0.99 carats, the median standardized price hovers in the low 40s. But exactly at 1.00 carat, the price jumps into the 50s and remains elevated. Furthermore, the *variance* (spread) of the prices is much wider for 1-carat diamonds. 
+
+---
+
+## 4. Hypothesis Testing: Welch's t-test
+
+**Goal: Statistically evaluate if the observed jump between 0.99 and 1.0 carats is significant using a parametric t-test.**
+
+```{r t_test}
+#' Welch's Two-Sample t-test
+#' This test assesses whether the means of two independent groups are significantly
+#' different, without assuming equal variances.
+#' - formula: The relationship being tested (std_price ~ carat).
+#' - data: The dataset containing the variables.
+#' - subset: A logical vector indicating which rows to keep (0.99 and 1.0 carats).
+#' Output: A statistical test object containing the t-statistic, degrees of freedom, p-value, and confidence interval.
+t_test_result <- t.test(std_price ~ carat, 
+                        data = diamonds_small, 
+                        subset = carat %in% c(0.99, 1))
+
+print(t_test_result)
+```
+
+### Interpretation
+The t-test yielded a p-value of **0.2183**. Because $0.2183 > 0.05$, we fail to reject the null hypothesis. In layman's terms, despite the visual leap we saw earlier, a consumer will not see a consistently guaranteed price premium per unit weight purely for crossing the 1.0-carat mark. The high variance means the true difference could easily be zero.
+
+---
+
+## 5. Non-Parametric Evaluation: Randomization Test
+
+Since parametric tests make assumptions about data distributions, let's verify our findings with a Randomization Test.
+
+**Goal: Shuffle labels 1000 times to build a null distribution of the mean difference.**
+
+```{r randomization_test, fig.width=8, fig.height=4}
+# Isolate just 0.99 and 1.0 carat diamonds
+rt_data <- diamonds_small %>% filter(carat %in% c(0.99, 1))
+
+# Calculate the observed difference in means
+observed_diff <- with(rt_data, mean(std_price[carat == 1]) - mean(std_price[carat == 0.99]))
+
+n_iter <- 1000
+rand_diffs <- numeric(n_iter)
+
+#' Randomization Resampling Loop
+#' This loop builds a null distribution by shuffling the carat labels to see what difference
+#' in means we would get purely by chance.
+#' - n_iter: The number of permutations (1000) to simulate.
+#' Output: A vector (`rand_diffs`) containing 1000 simulated differences in means under the null hypothesis.
+for (i in 1:n_iter) {
+  # Randomly shuffle the carat labels
+  permuted_labels <- sample(rt_data$carat)
+  
+  # Calculate difference in means for this specific permutation
+  mean_1 <- mean(rt_data$std_price[permuted_labels == 1])
+  mean_099 <- mean(rt_data$std_price[permuted_labels == 0.99])
+  rand_diffs[i] <- mean_1 - mean_099
+}
+
+# Calculate the p-value
+p_value_rand <- mean(abs(rand_diffs) >= abs(observed_diff))
+cat("P-value from Randomization Test:", p_value_rand, "\n")
+
+# Visualize the Randomization Distribution
+ggplot(data.frame(diff = rand_diffs), aes(x = diff, fill = "Simulated Differences")) +
+  geom_histogram(color = "black", bins = 30) +
+  geom_vline(aes(xintercept = observed_diff, color = "Observed Difference"), linetype = "dashed", size = 1.2) +
+  scale_fill_manual(values = c("Simulated Differences" = "skyblue")) +
+  scale_color_manual(values = c("Observed Difference" = "red")) +
+  labs(title = "Randomization Distribution of Difference in Means",
+       x = "Difference in Means (1 Carat - 0.99 Carat)",
+       y = "Frequency",
+       fill = "Distribution",
+       color = "Statistic") +
+  theme_classic()
+```
+
+### Interpretation
+The red dashed line represents our observed difference ($\sim 5.10$). As we can see, this difference falls comfortably within the bulk of the randomized null distribution. Our p-value ($\sim 0.21$) confirms our t-test finding: we fail to reject the null hypothesis.
+
+---
+
+## 6. Estimation via Bootstrapping
+
+**Goal: Estimate a 95% Confidence Interval for the true difference in means using Bootstrapping.**
+
+```{r bootstrap, fig.width=8, fig.height=4}
+group_099 <- rt_data %>% filter(carat == 0.99) %>% pull(std_price)
+group_1   <- rt_data %>% filter(carat == 1)   %>% pull(std_price)
+
+boot_diffs <- numeric(n_iter)
+
+#' Bootstrapping Resampling Loop
+#' This loop repeatedly samples our data with replacement to estimate the true
+#' sampling distribution and construct empirical confidence intervals.
+#' - n_iter: The number of bootstrap samples (1000) to generate.
+#' Output: A vector (`boot_diffs`) containing 1000 bootstrapped differences in means.
+for(i in 1:n_iter) {
+  boot_sample_099 <- sample(group_099, replace = TRUE)
+  boot_sample_1   <- sample(group_1, replace = TRUE)
+  boot_diffs[i] <- mean(boot_sample_1) - mean(boot_sample_099)
+}
+
+# Calculate 95% CI
+ci_95 <- quantile(boot_diffs, c(0.025, 0.975))
+print(ci_95)
+
+# Visualize the Bootstrap Distribution
+ggplot(data.frame(boot_diff = boot_diffs), aes(x = boot_diff, fill = "Bootstrapped Differences")) +
+  geom_histogram(color = "black", bins = 30) +
+  geom_vline(aes(xintercept = ci_95[1], color = "95% CI Bounds"), linetype = "dashed") +
+  geom_vline(aes(xintercept = ci_95[2], color = "95% CI Bounds"), linetype = "dashed") +
+  scale_fill_manual(values = c("Bootstrapped Differences" = "skyblue")) +
+  scale_color_manual(values = c("95% CI Bounds" = "red")) +
+  labs(title = "Bootstrap Distribution of Difference in Means",
+       x = "Bootstrapped Difference in Means",
+       y = "Frequency",
+       fill = "Distribution",
+       color = "Statistic") +
+  theme_classic()
+```
+
+### Interpretation
+The 95% confidence interval spans roughly from -2.4 to 13.2. Because zero is contained within this interval, it is highly plausible that the true difference in mean standardized price is zero. Practically, this means we cannot definitively promise that moving from a 0.99-carat to a 1.0-carat diamond guarantees a significant premium in the base standardized cost.
+
+---
+
+## 7. The Confounding Variables: Cut, Color, Clarity
+
+Why did our statistical tests fail to detect a significant difference despite the visual jump in the data? The answer lies in **omitted variable bias**. We only modeled weight (carat), ignoring the other "3 Cs": Cut, Color, and Clarity.
+
+**Goal: Explore how cut, color, and clarity affect the price of 1-carat diamonds.**
+
+```{r confounding_vars, fig.width=10, fig.height=4}
+diamonds_1 <- diamonds %>% filter(carat == 1)
+
+# Plot Price vs. Clarity
+p1 <- ggplot(diamonds_1, aes(x = clarity, y = price, fill = clarity)) +
+  geom_boxplot(color = "red") +
+  labs(title = "Price vs. Clarity (1 Carat)", x = "Clarity", y = "Price", fill = "Clarity Grade") +
+  theme_classic()
+
+print(p1)
+```
+
+### Interpretation
+Clarity exhibits an incredibly strong, nearly linear relationship with price. A flawed 1-carat diamond (I1) might cost $2,500, while an internally flawless one (IF) can exceed $10,000! 
+
+By ignoring clarity, color, and cut in our earlier t-tests, the variance in the 1-carat group was massive. This high variance "drowned out" the signal of the 1-carat psychological premium, rendering our initial tests statistically insignificant. 
+
+---
+
+## 8. Conclusion
+
+We successfully identified a visual market premium when crossing the psychological "1-carat" threshold. However, our bivariate statistical tests (evaluating only weight vs. price) failed to achieve statistical significance.
